@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tier 1 Egress Proof Panel</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Custom styling for JSON pretty printing and highlighting */
+    .json-key { color: #555; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .json-value { color: #222; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .json-string { color: #e74c3c; font-weight: 500; }
+    .json-number { color: #0984e3; font-weight: 500; }
+    .json-boolean { color: #27ae60; font-weight: 500; }
+    .sensitive-field { background-color: #ffcccc; color: #e74c3c; font-weight: 600; padding: 0 4px; border-radius: 3px; }
+    .status-sent { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; padding: 4px 12px; border-radius: 12px; font-weight: 600; }
+    .status-buffered { background-color: #fff3cd; color: #856404; border: 1px solid #ffeaa7; padding: 4px 12px; border-radius: 12px; font-weight: 600; }
+    .dropped-badge { background-color: #6c757d; color: #fff; padding: 4px 10px; border-radius: 6px; font-size: 0.875rem; font-weight: 600; }
+    .trust-badge { background-color: #fce4e4; border: 1px solid #fcc2c2; color: #721c24; padding: 8px 16px; border-radius: 8px; font-size: 0.875rem; font-weight: 600; }
+    pre { white-space: pre-wrap; word-wrap: break-word; overflow-x: auto; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900 antialiased">
+  <div class="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+    <!-- Trust Boundary Header -->
+    <div class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center space-x-3">
+          <div class="trust-badge">
+            🔒 TRUST BOUNDARY: TIER 1: CUSTOMER PRIVATE ENVIRONMENT — RAW DATA NEVER LEAVES
+          </div>
+          <div id="mode-display" class="text-sm text-gray-600">
+            Mode: <span id="mode-value" class="font-semibold text-gray-800">LOADING...</span>
+          </div>
+        </div>
+        <div class="text-sm text-gray-500">
+          Tier 1 Collector v1.0.0
+        </div>
+      </div>
+    </div>
+
+    <!-- Status Bar -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+      <div class="bg-white rounded-lg shadow p-4">
+        <h3 class="text-sm font-medium text-gray-600">SENT Payloads</h3>
+        <p id="sent-count" class="text-2xl font-bold text-green-600">0</p>
+      </div>
+      <div class="bg-white rounded-lg shadow p-4">
+        <h3 class="text-sm font-medium text-gray-600">BUFFERED (Offline Queue)</h3>
+        <p id="buffered-count" class="text-2xl font-bold text-yellow-600">0</p>
+      </div>
+      <div class="bg-white rounded-lg shadow p-4">
+        <button id="test-secret-btn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded transition-colors">
+          Test Secret Redaction
+        </button>
+      </div>
+    </div>
+
+    <!-- Side-by-side Live Feed -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <!-- Left Column: Raw Local Only -->
+      <div class="bg-white rounded-lg shadow overflow-hidden">
+        <div class="border-b border-gray-200 p-4 bg-gray-50">
+          <h2 class="text-lg font-semibold text-gray-800">Raw Incoming Telemetry (Kept Local Only)</h2>
+          <p class="text-sm text-gray-600 mt-1">
+            Contains real hostname, raw logs, and sensitive fields <span class="text-red-600 font-semibold">highlighted in red</span>
+          </p>
+        </div>
+        <div id="raw-payload" class="p-4 font-mono text-sm overflow-auto" style="max-height: 400px; background: #fafafa;">
+          Loading...
+        </div>
+      </div>
+
+      <!-- Right Column: Approved Egress -->
+      <div class="bg-white rounded-lg shadow overflow-hidden">
+        <div class="border-b border-gray-200 p-4 bg-gray-50">
+          <h2 class="text-lg font-semibold text-gray-800">Approved Egress Payload (Sent to SaaS)</h2>
+          <div class="flex items-center justify-between mt-2">
+            <div id="dropped-badge" class="dropped-badge">
+              Dropped: <span id="dropped-count">0</span>
+            </div>
+            <div id="status-pill" class="status-sent">
+              SENT
+            </div>
+          </div>
+          <p class="text-xs text-gray-600 mt-2">
+            Payload ID: <span id="payload-id" class="font-mono text-gray-800">...</span><br>
+            Timestamp: <span id="timestamp" class="font-mono text-gray-800">...</span>
+          </p>
+        </div>
+        <div id="approved-payload" class="p-4 font-mono text-sm overflow-auto" style="max-height: 400px; background: #fafafa;">
+          Loading...
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="mt-8 text-center text-sm text-gray-500">
+      <p>Auto-refresh every 2 seconds • Polling <code class="bg-gray-200 px-2 py-1 rounded">/local/egress-proof</code></p>
+    </div>
+  </div>
+
+  <script>
+    // Poll egress proof data every 2 seconds
+    async function fetchEgressProof() {
+      try {
+        const response = await fetch('/local/egress-proof');
+        if (!response.ok) throw new Error('HTTP error');
+        const data = await response.json();
+        updateUI(data);
+      } catch (err) {
+        console.error('Failed to fetch egress proof:', err);
+        // Show error state briefly
+        document.getElementById('raw-payload').innerHTML = '<div class="text-red-600 p-4">Failed to fetch data</div>';
+      }
+    }
+
+    // Update UI based on fetched data
+    function updateUI(data) {
+      // Update counts
+      const records = data.records || [];
+      const sentCount = records.filter(r => r.delivery_status === 'SENT').length;
+      const bufferedCount = records.filter(r => r.delivery_status === 'BUFFERED').length;
+      document.getElementById('sent-count').textContent = sentCount;
+      document.getElementById('buffered-count').textContent = bufferedCount;
+
+      // Update mode if available
+      if (data.mode) {
+        document.getElementById('mode-value').textContent = data.mode;
+      }
+
+      if (records.length === 0) return;
+
+      const latest = records[0];
+      const raw = latest.raw_local_payload;
+      const approved = latest.approved_egress_json;
+      const dropped = latest.dropped_fields || [];
+
+      // Render raw payload with sensitive field highlighting
+      document.getElementById('raw-payload').innerHTML = jsonToHtml(raw, dropped);
+
+      // Render approved payload as pretty-printed JSON
+      document.getElementById('approved-payload').textContent = JSON.stringify(approved, null, 2);
+
+      // Update dropped count and badge
+      document.getElementById('dropped-count').textContent = dropped.length;
+
+      // Update status pill
+      const isSent = latest.delivery_status === 'SENT';
+      const statusPill = document.getElementById('status-pill');
+      statusPill.className = isSent ? 'status-sent' : 'status-buffered';
+      statusPill.textContent = latest.delivery_status;
+
+      // Update payload ID and timestamp
+      document.getElementById('payload-id').textContent = latest.payload_id;
+      document.getElementById('timestamp').textContent = latest.created_at_utc;
+    }
+
+    // Convert JSON object to HTML with optional field highlighting
+    function jsonToHtml(obj, droppedFields) {
+      const seen = new WeakSet();
+      function recurse(value, path = '') {
+        if (value === null || value === undefined) return String(value);
+        if (typeof value === 'object' && !seen.has(value)) {
+          seen.add(value);
+          if (Array.isArray(value)) {
+            return '[' + value.map((item, idx) => recurse(item, path + '[' + idx + ']')).join(', ') + ']';
+          } else {
+            const entries = Object.entries(value).map(([key, val]) => {
+              const keyPath = path ? `${path}.${key}` : key;
+              const isSensitive = droppedFields.includes(keyPath) || droppedFields.includes(key);
+              const keyClass = isSensitive ? 'sensitive-field' : 'json-key';
+              const valHtml = recurse(val, keyPath);
+              return `<span class="${keyClass}">${JSON.stringify(key)}:</span> ${valHtml}`;
+            });
+            return '{' + entries.join(', ') + '}';
+          }
+        } else if (typeof value === 'string') {
+          return `<span class="json-string">"${value.replace(/"/g, '&quot;')}"</span>`;
+        } else if (typeof value === 'number') {
+          return `<span class="json-number">${value}</span>`;
+        } else if (typeof value === 'boolean') {
+          return `<span class="json-boolean">${value}</span>`;
+        }
+        return String(value);
+      }
+      return recurse(obj);
+    }
+
+    // Handle Test Secret Redaction button click
+    document.getElementById('test-secret-btn').addEventListener('click', async () => {
+      try {
+        const resp = await fetch('/local/simulate-secret-log', { method: 'POST' });
+        if (resp.ok) {
+          console.log('Secret log injected');
+          // Refresh data after a short delay to show the new record
+          setTimeout(fetchEgressProof, 1000);
+        }
+      } catch (err) {
+        console.error('Failed to inject secret log:', err);
+      }
+    });
+
+    // Initial fetch and start polling
+    fetchEgressProof();
+    setInterval(fetchEgressProof, 2000);
+  </script>
+</body>
+</html>

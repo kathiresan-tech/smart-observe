@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tier 2 Central SaaS Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    .noc-bg { background-color: #0a0f1d; }
+    .noc-text { color: #e0e0e0; }
+    .health-excellent { background-color: #22c55e; color: #052611; }
+    .health-good { background-color: #3b82f6; color: #0a1e46; }
+    .health-fair { background-color: #f59e0b; color: #4d2b05; }
+    .health-poor { background-color: #ef4444; color: #450a0a; }
+    .incident-pending { background-color: #f59e0b; }
+    .incident-approved { background-color: #22c55e; }
+    .incident-rolled-back { background-color: #ef4444; }
+    .metric-anomaly { background-color: #fecaca; color: #991b1b; padding: 2px 4px; border-radius: 4px; }
+  </style>
+</head>
+<body class="noc-bg noc-text antialiased">
+  <div class="max-w-8xl mx-auto p-6">
+    <!-- Top Navigation & Global Controls -->
+    <div class="flex items-center justify-between mb-8">
+      <div class="flex items-center space-x-4">
+        <div class="text-xl font-bold">Tier 2 Central SaaS Dashboard</div>
+        <select id="tenant-switcher" class="bg-gray-800 text-white px-3 py-1 rounded border border-gray-700">
+          <option value="tenant-acme-01">Tenant Acme (ap-south-1)</option>
+          <option value="tenant-alpha">Tenant Alpha</option>
+        </select>
+        <div class="region-badge px-2 py-0.5 bg-gray-700 text-sm rounded">ap-south-1</div>
+      </div>
+      <div class="flex items-center space-x-4">
+        <div id="utc-clock" class="text-sm">Loading UTC time...</div>
+        <div class="text-sm">Last Event Latency: <span id="event-latency">0</span>ms</div>
+      </div>
+    </div>
+
+    <!-- Collector Fleet Health Cards -->
+    <div id="collectors-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8"></div>
+
+    <!-- Telemetry Charts -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+      <div class="bg-gray-900 p-4 rounded-lg shadow-lg">
+        <div class="text-lg font-semibold mb-4">CPU/Memory Usage (%)</div>
+        <canvas id="cpuMemoryChart"></canvas>
+      </div>
+      <div class="bg-gray-900 p-4 rounded-lg shadow-lg">
+        <div class="text-lg font-semibold mb-4">Network Health (Latency/Packet Loss)</div>
+        <canvas id="networkHealthChart"></canvas>
+      </div>
+    </div>
+
+    <!-- AIOps Incidents Panel -->
+    <div class="bg-gray-900 p-4 rounded-lg shadow-lg">
+      <div class="text-lg font-semibold mb-4">Correlated Incidents <span id="incident-count" class="text-sm text-gray-400">(0)</span></div>
+      <div id="incidents-list" class="space-y-4"></div>
+    </div>
+  </div>
+
+  <script>
+    const tenantSwitcher = document.getElementById('tenant-switcher');
+    let selectedTenant = 'tenant-alpha';
+    let charts = {};
+    let dashboardData = {
+      collectors: [],
+      incidents: [],
+      metrics: [],
+    };
+
+    // UTC Clock
+    function updateUTCClock() {
+      const now = new Date();
+      const utcString = now.toISOString().replace('T', ' ').split('.')[0] + ' UTC';
+      document.getElementById('utc-clock').textContent = utcString;
+    }
+    setInterval(updateUTCClock, 1000);
+    updateUTCClock();
+
+    // Fetch dashboard data every 2 seconds
+    async function fetchDashboard() {
+      try {
+        const response = await fetch(`/api/v1/dashboard?tenant_id=${selectedTenant}`);
+        if (!response.ok) throw new Error('HTTP error');
+        const data = await response.json();
+        dashboardData = data;
+        updateCollectors(data.collectors);
+        updateIncidents(data.incidents);
+        updateCharts(data.metrics);
+        updateEventLatency();
+      } catch (err) {
+        console.error('Fetch failed:', err);
+      }
+    }
+
+    // Update Collector Health Cards
+    function updateCollectors(collectors) {
+      const grid = document.getElementById('collectors-grid');
+      grid.innerHTML = collectors.map(col => `
+        <div class="bg-gray-800 p-4 rounded-lg shadow-md flex flex-col">
+          <div class="font-mono text-sm text-gray-400 mb-2">${col.source_id}</div>
+          <div class="flex items-center justify-between mb-2">
+            <div class="text-lg font-semibold">${col.status}</div>
+            <div class="${getHealthClass(col.current_health)} px-2 py-0.5 rounded text-sm font-semibold">
+              ${col.current_health}
+            </div>
+          </div>
+          <div class="text-sm text-gray-400 mb-2">Version: ${col.version}</div>
+          <div class="text-sm text-gray-400">Last Seen: ${new Date(col.last_seen_utc).toISOString().replace('T', ' ').split('.')[0]} UTC</div>
+          <div class="text-sm text-gray-400 mt-2">Queue Depth: ${col.queue_depth}</div>
+          <div class="text-sm text-gray-400 mt-2">Health Reason: ${col.health_reason || 'N/A'}</div>
+        </div>
+      `).join('');
+    }
+
+    function getHealthClass(health) {
+      return {
+        'Excellent': 'health-excellent',
+        'Good': 'health-good',
+        'Fair': 'health-fair',
+        'Poor': 'health-poor',
+      }[health] || 'health-poor';
+    }
+
+    // Initialize Chart.js charts
+    function initCharts() {
+      const cpuMemoryCtx = document.getElementById('cpuMemoryChart').getContext('2d');
+      charts.cpuMemory = new Chart(cpuMemoryCtx, {
+        type: 'line',
+        data: { datasets: [] },
+        options: { /* ... */ },
+      });
+      // Similarly initialize networkHealthChart
+    }
+
+    // Update Charts with new metrics data
+    function updateCharts(metrics) {
+      // Implementation for updating Chart.js datasets
+    }
+
+    // Update Incidents Panel
+    function updateIncidents(incidents) {
+      const list = document.getElementById('incidents-list');
+      document.getElementById('incident-count').textContent = `(${incidents.length})`;
+      list.innerHTML = incidents.map(inc => `
+        <div class="bg-gray-800 p-4 rounded-lg">
+          <div class="flex items-center justify-between mb-2">
+            <div class="text-lg font-semibold">Incident #${inc.incident_id}</div>
+            <div class="${getIncidentStatusClass(inc.remediation_status)} px-2 py-0.5 rounded text-sm font-semibold">
+              ${inc.remediation_status || 'PENDING_APPROVAL'}
+            </div>
+          </div>
+          <div class="text-sm text-gray-400 mb-2">
+            Start: ${new Date(inc.start_time).toISOString().split('T')[1].split('.')[0]} UTC •
+            Correlated: ${inc.correlated_event_count} alerts
+          </div>
+          <div class="mb-2">
+            <div class="font-semibold">Contributing Signals:</div>
+            <div class="text-sm mt-1">${JSON.stringify(inc.contributing_signals).replace(/"/g, '').replace(/,/g, ', ')}</div>
+          </div>
+          <div class="mb-2">
+            <div class="font-semibold">Why Flagged:</div>
+            <div class="text-sm mt-1">${inc.reasoning_path}</div>
+          </div>
+          <div class="mb-4">
+            <div class="font-semibold">Recommended Action:</div>
+            <div class="text-sm mt-1">${inc.recommended_action}</div>
+          </div>
+          <div class="flex items-center space-x-2">
+            <button onclick="approveRemediation(${inc.incident_id})" class="bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded">
+              Approve
+            </button>
+            <button onclick="rollbackRemediation(${inc.incident_id})" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1 rounded">
+              Rollback
+            </button>
+          </div>
+          <div class="mt-3 text-sm text-gray-400">
+            Confidence: ${inc.confidence_score}% •
+            <span class="remediation-log"></span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function getIncidentStatusClass(status) {
+      return {
+        'PENDING_APPROVAL': 'incident-pending',
+        'APPROVED_EXECUTED': 'incident-approved',
+        'ROLLED_BACK': 'incident-rolled-back',
+      }[status] || 'incident-pending';
+    }
+
+    // Remediation Actions
+    async function approveRemediation(incidentId) {
+      await sendRemediation(incidentId, 'approve');
+      fetchDashboard(); // Refresh after action
+    }
+    async function rollbackRemediation(incidentId) {
+      await sendRemediation(incidentId, 'rollback');
+      fetchDashboard();
+    }
+    async function sendRemediation(incidentId, action) {
+      const response = await fetch(
+        `/api/v1/incidents/${incidentId}/remediate`,
+        { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, operator: 'admin' })
+        }
+      );
+      if (!response.ok) throw new Error('Remediation failed');
+    }
+
+    // Event Latency Calculation
+    let lastEventTime = null;
+    function updateEventLatency() {
+      if (dashboardData.metrics.length > 0) {
+        const latestTime = new Date(dashboardData.metrics[dashboardData.metrics.length-1].timestamp_utc).getTime();
+        const now = Date.now();
+        const latency = now - latestTime;
+        document.getElementById('event-latency').textContent = latency;
+      } else {
+        document.getElementById('event-latency').textContent = '–';
+      }
+    }
+
+    // Initialize charts on load
+    initCharts();
+    // Start polling
+    setInterval(fetchDashboard, 2000);
+    fetchDashboard();
+  </script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local Python environments and generated files
+.venv/
+**/.venv/
+__pycache__/
+*.py[cod]
+
+# Local runtime databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Archived, unrelated application source
+src_learnmate_backup/
